@@ -90,6 +90,10 @@ public class AlarmService extends Service {
   private static final Map<Integer, PowerManager.WakeLock> countdownWakeLocks =
       Collections.synchronizedMap(new HashMap<Integer, PowerManager.WakeLock>());
   private static final Handler countdownHandler = new Handler(Looper.getMainLooper());
+  // Last time each alarm/timer was handed to Dart, to swallow a double delivery.
+  private static final Map<Integer, Long> lastDeliveryAt =
+      Collections.synchronizedMap(new HashMap<Integer, Long>());
+  private static final long DUPLICATE_DELIVERY_WINDOW_MILLIS = 3000L;
 
   // TODO(mattcarroll): make alarmQueue per-instance, not static.
   private static final List<Intent> alarmQueue = Collections.synchronizedList(new LinkedList<>());
@@ -739,12 +743,13 @@ public class AlarmService extends Service {
     if (ACTION_COUNTDOWN.equals(action)) {
       armCountdown(intent);
     } else if (ACTION_ALARM_FIRED.equals(action)) {
-      // The system alarm won the race against the countdown: drop the countdown if there is one.
       int code = intent.getIntExtra("id", -1);
-      Runnable pending = pendingCountdowns.remove(code);
-      if (pending != null) {
-        countdownHandler.removeCallbacks(pending);
-        releaseCountdownWakeLock(code);
+      if (pendingCountdowns.containsKey(code)) {
+        // A countdown is armed for this alarm, and it is the authoritative delivery: ColorOS can
+        // fire the system alarm early (seen: 71 s early) or late. Keep the countdown and drop
+        // this broadcast instead of ringing at the wrong time.
+        Log.i(TAG, "System alarm for " + code + " arrived while a countdown is armed; ignoring it");
+        return START_NOT_STICKY;
       }
       deliverAlarm(intent);
     }
@@ -804,6 +809,15 @@ public class AlarmService extends Service {
    * the main thread, so blocking the main thread here would deadlock.
    */
   private void deliverAlarm(@NonNull final Intent intent) {
+    // Guard against a double ring: the system alarm and the countdown can land within the same
+    // few milliseconds (seen twice at 19:12:00 and 19:13:00 in the device log).
+    int requestCode = intent.getIntExtra("id", -1);
+    long now = System.currentTimeMillis();
+    Long previous = lastDeliveryAt.put(requestCode, now);
+    if (previous != null && now - previous < DUPLICATE_DELIVERY_WINDOW_MILLIS) {
+      Log.i(TAG, "Ignoring duplicate delivery for " + requestCode);
+      return;
+    }
     final Intent delivery = withDeliveryTiming(intent);
     new Thread(
             new Runnable() {

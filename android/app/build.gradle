@@ -72,8 +72,15 @@ android {
         release {
             signingConfig signingConfigs.release
 
-            minifyEnabled true
-            shrinkResources true
+            // R8 minification broke awesome_notifications' Gson-based SharedPreferences storage
+            // in release builds: the ringing isolate died in initializeNotifications() with
+            // PlatformException(SHARED_PREFERENCES_NOT_AVAILABLE, class l2.b isn't parameterized,
+            // sharedPreferences.get) — AGP 8's R8 full mode strips the generic signature Gson
+            // needs. Alarms/timers then never ring at all (only in release, debug is fine).
+            // Keep R8 off until the keep rules in proguard-rules.pro are verified on device.
+            minifyEnabled false
+            shrinkResources false
+            proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
         }
     }
 
