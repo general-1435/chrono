@@ -64,7 +64,13 @@ void triggerScheduledNotification(int scheduleId, Json params) async {
         '(scheduled ${DateTime.fromMillisecondsSinceEpoch(scheduledMillis)}, fired $enteredAt)');
   }
 
-  await initializeIsolate();
+  try {
+    await initializeIsolate();
+  } catch (error, stackTrace) {
+    // Without this the isolate dies silently and the alarm never rings (nothing in the log).
+    logger.f('[triggerScheduledNotification] isolate init failed: $error\n$stackTrace');
+    return;
+  }
 
   ScheduledNotificationType notificationType =
       ScheduledNotificationType.values.byName(params['type']);
