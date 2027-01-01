@@ -17,8 +17,8 @@ subclasses, `com.google.common.reflect/collect/base`), and the CI build fails if
 (mapping.txt check), so this class of break cannot ship unnoticed again. The R8 mapping is uploaded
 as an artifact for deobfuscating stack traces.
 
-Two APKs are published per version: `chrono-<version>-<abi>.apk` (R8 on, ~17 MB) and
-`chrono-<version>-<abi>-no-r8.apk` (R8 off, ~22 MB, same Dart code; build with the
+Two APKs are published per version: `chrono-v<version>-<abi>.apk` (R8 on, ~17 MB) and
+`chrono-v<version>-<abi>-no-r8.apk` (R8 off, ~22 MB, same Dart code; build with the
 `CHRONO_MINIFY=false` env var). If a future minifier change breaks the ringing path again, the
 unminified APK works without waiting for a new release.
 

@@ -57,8 +57,8 @@ jobs:
           EOF
 
       # Two builds of the same version are shipped:
-      #   chrono-<version>-<abi>.apk        R8 minified (~17 MB) - default
-      #   chrono-<version>-<abi>-no-r8.apk  R8 off (~22 MB) - fallback, byte-for-byte same Dart code
+      #   chrono-v<version>-<abi>.apk        R8 minified (~17 MB) - default
+      #   chrono-v<version>-<abi>-no-r8.apk  R8 off (~22 MB) - fallback, byte-for-byte same Dart code
       # R8 has broken awesome_notifications twice (Guava TypeToken), so the fallback APK lets a user
       # who hits a minifier problem keep a working build without waiting for another release.
       - name: Build APK (minified)
@@ -71,7 +71,7 @@ jobs:
           cd build/app/outputs/flutter-apk
           for f in app-*-dev-release.apk; do
             abi=$(echo "$f" | sed 's/^app-//; s/-dev-release\.apk$//')
-            mv "$f" "chrono-${NAME}-${abi}.apk"
+            mv "$f" "chrono-v${NAME}-${abi}.apk"
           done
           ls -l
 
@@ -104,7 +104,7 @@ jobs:
           cd build/app/outputs/flutter-apk
           for f in app-*-dev-release.apk; do
             abi=$(echo "$f" | sed 's/^app-//; s/-dev-release\.apk$//')
-            mv "$f" "chrono-${NAME}-${abi}-no-r8.apk"
+            mv "$f" "chrono-v${NAME}-${abi}-no-r8.apk"
           done
           ls -l
 
