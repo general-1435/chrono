@@ -80,7 +80,9 @@ android {
             // reflection-based plugin classes; keep it in sync when adding plugins.
             // shrinkResources stays off: res/ is < 1 MB, not worth the risk of stripping resources
             // the Flutter engine looks up by name.
-            minifyEnabled true
+            // R8 can be turned off for a fallback build: CHRONO_MINIFY=false (used by CI to ship
+            // a second, unminified APK of the same version next to the minified one).
+            minifyEnabled System.getenv('CHRONO_MINIFY') != 'false'
             shrinkResources false
             proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
         }

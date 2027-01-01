@@ -56,7 +56,12 @@ jobs:
           keyAlias=$KEY_ALIAS
           EOF
 
-      - name: Build APK
+      # Two builds of the same version are shipped:
+      #   chrono-<version>-<abi>.apk        R8 minified (~17 MB) - default
+      #   chrono-<version>-<abi>-no-r8.apk  R8 off (~22 MB) - fallback, byte-for-byte same Dart code
+      # R8 has broken awesome_notifications twice (Guava TypeToken), so the fallback APK lets a user
+      # who hits a minifier problem keep a working build without waiting for another release.
+      - name: Build APK (minified)
         run: flutter build apk --release --flavor dev --split-per-abi
 
       - name: Name APKs after the version
@@ -70,16 +75,6 @@ jobs:
           done
           ls -l
 
-      - name: Save APKs to Artifacts
-        uses: actions/upload-artifact@v4
-        with:
-          name: chrono-release-apk
-          path: build/app/outputs/flutter-apk/*.apk
-          retention-days: 30
-
-      # R8 mapping: needed to deobfuscate stack traces and to check that the keep rules in
-      # proguard-rules.pro actually took effect (e.g. com.google.common.reflect.TypeToken must map
-      # to itself).
       - name: Check R8 kept Guava TypeToken
         run: |
           MAPPING=$(ls build/app/outputs/mapping/*/mapping.txt | head -1)
@@ -88,6 +83,7 @@ jobs:
             echo "::error::com.google.common.reflect.TypeToken was obfuscated — awesome_notifications will fail with SHARED_PREFERENCES_NOT_AVAILABLE"
             exit 1
           }
+          python3 -c 'import glob,zipfile;apk=sorted(glob.glob("build/app/outputs/flutter-apk/chrono-*-arm64-v8a.apk"))[0];z=zipfile.ZipFile(apk);dex=b"".join(z.read(n) for n in z.namelist() if n.startswith("classes") and n.endswith(".dex"));assert b"Lcom/google/common/reflect/TypeToken;" in dex, "TypeToken class missing";assert b"Lcom/google/common/reflect/TypeToken$SimpleTypeToken;" in dex, "TypeToken subclass missing";print("dex keeps com.google.common.reflect.TypeToken:", apk)'
 
       - name: Save R8 mapping
         uses: actions/upload-artifact@v4
@@ -95,3 +91,27 @@ jobs:
           name: r8-mapping
           path: build/app/outputs/mapping/*/mapping.txt
           retention-days: 30
+
+      - name: Build APK (no R8, fallback)
+        env:
+          CHRONO_MINIFY: "false"
+        run: flutter build apk --release --flavor dev --split-per-abi
+
+      - name: Name fallback APKs
+        run: |
+          VERSION=$(grep '^version:' pubspec.yaml | sed 's/version: *//' | tr -d '\r')
+          NAME=$(echo "$VERSION" | cut -d+ -f1)
+          cd build/app/outputs/flutter-apk
+          for f in app-*-dev-release.apk; do
+            abi=$(echo "$f" | sed 's/^app-//; s/-dev-release\.apk$//')
+            mv "$f" "chrono-${NAME}-${abi}-no-r8.apk"
+          done
+          ls -l
+
+      - name: Save APKs to Artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: chrono-release-apk
+          path: build/app/outputs/flutter-apk/*.apk
+          retention-days: 30
+
