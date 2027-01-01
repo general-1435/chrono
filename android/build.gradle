@@ -40,8 +40,14 @@ subprojects {
     plugins.withId('com.android.library') {
         applyNamespaceFallback(project)
     }
-    afterEvaluate { project ->
+    // `evaluationDependsOn(':app')` above can leave a subproject already evaluated here,
+    // in which case registering afterEvaluate throws.
+    if (project.state.executed) {
         applyNamespaceFallback(project)
+    } else {
+        project.afterEvaluate {
+            applyNamespaceFallback(project)
+        }
     }
 }
 
