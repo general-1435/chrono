@@ -1,4 +1,4 @@
-name: Build APK (debug)
+name: Build APK (release)
 
 on:
   push:
@@ -32,14 +32,29 @@ jobs:
       - name: Pub Get Packages
         run: flutter pub get
 
-      # Debug build on purpose: it is signed with the debug keystore, so it needs no
-      # key.properties / release keystore secrets.
+      # The app module always signs release builds with android/app/release-key.jks and reads
+      # the passwords from android/key.properties. Neither is in the repo, so generate a
+      # throwaway keystore for CI: the APK is AOT-compiled, minified and ~18 MB instead of
+      # the ~125 MB debug build (which ships the Vulkan validation layer and the JIT kernel).
+      - name: Create throwaway release keystore
+        run: |
+          keytool -genkeypair -v \
+            -keystore android/app/release-key.jks \
+            -keyalg RSA -keysize 2048 -validity 10000 \
+            -alias chrono-ci -storepass chronoci -keypass chronoci \
+            -dname "CN=Chrono CI, OU=test, O=test, L=test, S=test, C=CN"
+          cat > android/key.properties <<'EOF'
+          storePassword=chronoci
+          keyPassword=chronoci
+          keyAlias=chrono-ci
+          EOF
+
       - name: Build APK
-        run: flutter build apk --debug --flavor dev --split-per-abi
+        run: flutter build apk --release --flavor dev --split-per-abi
 
       - name: Save APKs to Artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: chrono-debug-apk
+          name: chrono-release-apk
           path: build/app/outputs/flutter-apk/*.apk
           retention-days: 14
