@@ -1,3 +1,19 @@
+buildscript {
+    repositories {
+        google()
+        mavenCentral()
+    }
+    dependencies {
+        // AGP 7.4.2 ships D8/R8 4.0.x, which crashes (NullPointerException: Cannot invoke
+        // "String.length()" because "<parameter1>" is null) on classes compiled with JDK 21:
+        // javac writes a MethodParameters attribute with nameless synthetic entries and the
+        // old D8 cannot read a null name. AndroidX (lifecycle 2.8.x) and
+        // com.transistorsoft:tsbackgroundfetch are published that way. The D8 fix landed in
+        // 8.3 and was backported to 8.0.46 / 8.1.44; forcing a newer R8 here keeps AGP 7.4.2.
+        classpath 'com.android.tools:r8:8.2.47'
+    }
+}
+
 allprojects {
     repositories {
         google()
