@@ -4,6 +4,8 @@ on:
   push:
     branches:
       - "**"
+    tags:
+      - "v*"
   workflow_dispatch:
 
 jobs:
@@ -32,29 +34,45 @@ jobs:
       - name: Pub Get Packages
         run: flutter pub get
 
-      # The app module always signs release builds with android/app/release-key.jks and reads
-      # the passwords from android/key.properties. Neither is in the repo, so generate a
-      # throwaway keystore for CI: the APK is AOT-compiled, minified and ~18 MB instead of
-      # the ~125 MB debug build (which ships the Vulkan validation layer and the JIT kernel).
-      - name: Create throwaway release keystore
+      # The app module always signs release builds with android/app/release-key.jks and reads the
+      # passwords from android/key.properties. The keystore is stored as the KEYSTORE_BASE64
+      # repository secret so every build is signed with the same key (stable signature means a new
+      # version installs over the old one without uninstalling).
+      - name: Restore release keystore
+        env:
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
         run: |
-          keytool -genkeypair -v \
-            -keystore android/app/release-key.jks \
-            -keyalg RSA -keysize 2048 -validity 10000 \
-            -alias chrono-ci -storepass chronoci -keypass chronoci \
-            -dname "CN=Chrono CI, OU=test, O=test, L=test, S=test, C=CN"
-          cat > android/key.properties <<'EOF'
-          storePassword=chronoci
-          keyPassword=chronoci
-          keyAlias=chrono-ci
+          if [ -z "$KEYSTORE_BASE64" ]; then
+            echo "::error::KEYSTORE_BASE64 secret is missing; refusing to build with a different key"
+            exit 1
+          fi
+          echo "$KEYSTORE_BASE64" | base64 -d > android/app/release-key.jks
+          cat > android/key.properties <<EOF
+          storePassword=$KEYSTORE_PASSWORD
+          keyPassword=$KEY_PASSWORD
+          keyAlias=$KEY_ALIAS
           EOF
 
       - name: Build APK
         run: flutter build apk --release --flavor dev --split-per-abi
+
+      - name: Name APKs after the version
+        run: |
+          VERSION=$(grep '^version:' pubspec.yaml | sed 's/version: *//' | tr -d '\r')
+          NAME=$(echo "$VERSION" | cut -d+ -f1)
+          cd build/app/outputs/flutter-apk
+          for f in app-*-dev-release.apk; do
+            abi=$(echo "$f" | sed 's/^app-//; s/-dev-release\.apk$//')
+            mv "$f" "chrono-${NAME}-${abi}.apk"
+          done
+          ls -l
 
       - name: Save APKs to Artifacts
         uses: actions/upload-artifact@v4
         with:
           name: chrono-release-apk
           path: build/app/outputs/flutter-apk/*.apk
-          retention-days: 14
+          retention-days: 30
