@@ -3,6 +3,20 @@
 All notable changes to this fork (based on [vicolo-dev/chrono](https://github.com/vicolo-dev/chrono)).
 Version numbers follow `pubspec.yaml` (`version: <name>+<build>`).
 
+## 0.6.2+30
+
+Fixed the regression in 0.6.1 where alarms and timers stopped ringing after R8 minification was
+enabled again: `initializeNotifications()` threw
+`PlatformException(SHARED_PREFERENCES_NOT_AVAILABLE, class x2.f isn't parameterized, sharedPreferences.get, null)`.
+awesome_notifications 0.9.x builds its SharedPreferences types with **Guava's**
+`com.google.common.reflect.TypeToken`, not Gson's; R8 full mode renamed that class and stripped
+its generic signature, so `TypeToken.getSupertype()` threw
+`IllegalArgumentException: class <x> isn't parameterized` and the ringing isolate died. The Gson
+keep rules from 0.6.1 did not cover it — `proguard-rules.pro` now keeps Guava's TypeToken (and its
+subclasses, `com.google.common.reflect/collect/base`), and the CI build fails if R8 renames it
+(mapping.txt check), so this class of break cannot ship unnoticed again. The R8 mapping is uploaded
+as an artifact for deobfuscating stack traces.
+
 ## 0.6.1+29
 
 Fixes alarms and timers firing late, early or not at all on OnePlus 15 / ColorOS 16 (Android 16).

@@ -17,6 +17,24 @@
 -keep class me.carda.awesome_notifications.**$* { *; }
 -dontwarn me.carda.awesome_notifications.**
 
+# --- Guava TypeToken (the one that actually broke) ---
+# awesome_notifications 0.9.x builds its SharedPreferences types with Guava's
+# com.google.common.reflect.TypeToken, not Gson's. Under R8 full mode that class gets renamed and
+# its generic signature stripped, so TypeToken.getSupertype() throws
+#   IllegalArgumentException: class <obfuscated> isn't parameterized
+# which the plugin surfaces as
+#   PlatformException(SHARED_PREFERENCES_NOT_AVAILABLE, class x2.f isn't parameterized,
+#   sharedPreferences.get, null)
+# -> the ringing isolate dies in initializeNotifications() and nothing ever rings (release only).
+# Keeping Gson's TypeToken alone does NOT help; see stackoverflow.com/q/78656128 / q/78812316.
+-keep class com.google.common.reflect.TypeToken { *; }
+-keep class * extends com.google.common.reflect.TypeToken { *; }
+-keepclassmembers class * extends com.google.common.reflect.TypeToken { <init>(...); }
+-keep class com.google.common.reflect.** { *; }
+-keep class com.google.common.collect.** { *; }
+-keep class com.google.common.base.** { *; }
+-dontwarn com.google.common.**
+
 # --- Gson reflection ---
 -keep class com.google.gson.reflect.TypeToken { *; }
 -keep class * extends com.google.gson.reflect.TypeToken

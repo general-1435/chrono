@@ -76,3 +76,22 @@ jobs:
           name: chrono-release-apk
           path: build/app/outputs/flutter-apk/*.apk
           retention-days: 30
+
+      # R8 mapping: needed to deobfuscate stack traces and to check that the keep rules in
+      # proguard-rules.pro actually took effect (e.g. com.google.common.reflect.TypeToken must map
+      # to itself).
+      - name: Check R8 kept Guava TypeToken
+        run: |
+          MAPPING=$(ls build/app/outputs/mapping/*/mapping.txt | head -1)
+          echo "mapping: $MAPPING"
+          grep -E '^com\.google\.common\.reflect\.TypeToken -> ' "$MAPPING" || {
+            echo "::error::com.google.common.reflect.TypeToken was obfuscated — awesome_notifications will fail with SHARED_PREFERENCES_NOT_AVAILABLE"
+            exit 1
+          }
+
+      - name: Save R8 mapping
+        uses: actions/upload-artifact@v4
+        with:
+          name: r8-mapping
+          path: build/app/outputs/mapping/*/mapping.txt
+          retention-days: 30
