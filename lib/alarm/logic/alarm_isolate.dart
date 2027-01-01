@@ -43,21 +43,32 @@ void triggerScheduledNotification(int scheduleId, Json params) async {
     return;
   }
 
+  // Delivery latency, measured before the isolate initializes so the numbers stay comparable:
+  // osDelay   = scheduled -> handed over by the system alarm (or by the in-service countdown)
+  // startup   = handed over -> this callback running
+  // source    = "alarm" (AlarmManager broadcast) or "countdown" (foreground service)
+  final int? scheduledMillis = int.tryParse('${params['scheduledMillis']}');
+  final int? receivedAtMillis = int.tryParse('${params['receivedAtMillis']}');
+  final DateTime enteredAt = DateTime.now();
+  if (scheduledMillis != null) {
+    final int delayMillis = enteredAt.millisecondsSinceEpoch - scheduledMillis;
+    final int osDelayMillis =
+        receivedAtMillis != null ? receivedAtMillis - scheduledMillis : -1;
+    final int startupMillis = receivedAtMillis != null
+        ? enteredAt.millisecondsSinceEpoch - receivedAtMillis
+        : -1;
+    logger.i(
+        '[delivery] ${params['type']} #$scheduleId delay=${delayMillis}ms '
+        'osDelay=${osDelayMillis}ms startup=${startupMillis}ms '
+        'source=${params['deliverySource']} '
+        '(scheduled ${DateTime.fromMillisecondsSinceEpoch(scheduledMillis)}, fired $enteredAt)');
+  }
+
   await initializeIsolate();
 
   ScheduledNotificationType notificationType =
       ScheduledNotificationType.values.byName(params['type']);
 
-  // Delivery latency: how late (or early) the alarm/timer actually fired. Used to verify
-  // reliability on aggressive OEM skins (Developer Options -> Logs).
-  final int? scheduledMillis = int.tryParse('${params['scheduledMillis']}');
-  if (scheduledMillis != null) {
-    final DateTime firedAt = DateTime.now();
-    final int delayMillis = firedAt.millisecondsSinceEpoch - scheduledMillis;
-    logger.i(
-        '[delivery] ${notificationType.name} #$scheduleId delay=${delayMillis}ms '
-        '(scheduled ${DateTime.fromMillisecondsSinceEpoch(scheduledMillis)}, fired $firedAt)');
-  }
 
   // This code listens for a message from the main isolate to stop the notification
   ReceivePort receivePort = ReceivePort();

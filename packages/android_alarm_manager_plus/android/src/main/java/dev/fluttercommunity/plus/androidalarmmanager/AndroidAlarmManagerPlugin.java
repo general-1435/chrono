@@ -128,6 +128,12 @@ public class AndroidAlarmManagerPlugin implements FlutterPlugin, MethodCallHandl
           AlarmService.cancel(context, requestCode);
           result.success(true);
           break;
+        case "Alarm.canScheduleExactAlarms":
+          // Whether the OS allows exact alarms for this app right now. Same check the alarm
+          // APIs themselves use, so the Dart side can warn accurately instead of trusting
+          // permission_handler (which reports denied on ColorOS even when this is true).
+          result.success(AlarmService.canScheduleExactAlarms(context));
+          break;
         default:
           result.notImplemented();
           break;

@@ -361,6 +361,17 @@ class AndroidAlarmManager {
     return (r == null) ? false : r;
   }
 
+  /// Whether the OS currently allows this app to schedule exact alarms.
+  ///
+  /// Mirrors `AlarmManager.canScheduleExactAlarms()`, which is the check the alarm APIs
+  /// themselves perform. Some OEM skins (ColorOS) hide the matching settings screen and make
+  /// `permission_handler` report the permission as denied even when exact alarms still work.
+  static Future<bool> canScheduleExactAlarms() async {
+    final r =
+        await channel.invokeMethod<bool>('Alarm.canScheduleExactAlarms', <dynamic>[]);
+    return (r == null) ? false : r;
+  }
+
   static void checkIfSerializable(Map<String, dynamic> params) {
     try {
       jsonEncode(params);

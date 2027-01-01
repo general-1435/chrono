@@ -9,21 +9,22 @@ import android.content.Intent
 
 class AlarmBroadcastReceiver : BroadcastReceiver() {
   /**
-   * Invoked by the OS when a timer goes off.
-   *
-   * The associated timer was registered in [AlarmService].
+   * Invoked by the OS when a timer goes off, or by the pre-alarm scheduled for alarms that are
+   * too far away to hold a wake lock countdown for.
    *
    * In Android, timer notifications require a [BroadcastReceiver] as the artifact that is
    * notified when the timer goes off. As a result, this method is kept simple, immediately
-   * offloading any work to [AlarmService.enqueueAlarmProcessing].
-   *
-   * This method is the beginning of an execution path that will eventually execute a desired
-   * Dart callback function, as registered by the Dart side of the android_alarm_manager plugin.
-   * However, there may be asynchronous gaps between [onReceive] and the eventual invocation
-   * of the Dart callback because [AlarmService] may need to spin up a Flutter execution
-   * context before the callback can be invoked.
+   * offloading any work to [AlarmService].
    */
   override fun onReceive(context: Context, intent: Intent) {
+    if (AlarmService.ACTION_PRE_ALARM == intent.action) {
+      // Only arms the countdown; the actual alarm is delivered later by AlarmService.
+      AlarmService.handlePreAlarm(context, intent)
+      return
+    }
+    // Record when the OS handed us the alarm so the app log can separate "the system alarm was
+    // late" from "the isolate took long to start".
+    intent.putExtra(AlarmService.EXTRA_RECEIVED_AT, System.currentTimeMillis())
     AlarmService.enqueueAlarmProcessing(context, intent)
   }
 }

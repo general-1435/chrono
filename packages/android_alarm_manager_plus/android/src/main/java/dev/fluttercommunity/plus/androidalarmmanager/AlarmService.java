@@ -29,6 +29,7 @@ import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedList;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.CountDownLatch;
 import org.json.JSONException;
@@ -56,11 +57,39 @@ public class AlarmService extends Service {
 
   private static final String ACTION_ALARM_FIRED =
       "dev.fluttercommunity.plus.androidalarmmanager.ACTION_ALARM_FIRED";
+  /** Tells the service to hold a countdown and deliver an alarm at an exact time. */
+  private static final String ACTION_COUNTDOWN =
+      "dev.fluttercommunity.plus.androidalarmmanager.ACTION_COUNTDOWN";
+  private static final String ACTION_CANCEL_COUNTDOWN =
+      "dev.fluttercommunity.plus.androidalarmmanager.ACTION_CANCEL_COUNTDOWN";
+  /** Broadcast sent shortly before an alarm that is too far away to hold a wake lock for. */
+  public static final String ACTION_PRE_ALARM =
+      "dev.fluttercommunity.plus.androidalarmmanager.ACTION_PRE_ALARM";
+  /** Absolute time (RTC millis) the alarm/timer is supposed to fire at. */
+  private static final String EXTRA_TRIGGER_AT = "chrono_trigger_at";
+  /** When the OS (or the countdown) actually handed the alarm to the service. */
+  public static final String EXTRA_RECEIVED_AT = "chrono_received_at";
   private static final String DELIVERY_CHANNEL_ID = "alarm_delivery";
   private static final int DELIVERY_NOTIFICATION_ID = 1984;
   // Keep the process in the foreground for a while after an alarm fired so the ringing isolate
   // is not frozen by the system. Re-armed on every delivery.
   private static final long FOREGROUND_HOLD_MILLIS = 5 * 60 * 1000L;
+  // ColorOS/OxygenOS delay even exact AlarmManager alarms of apps they do not consider "alarms"
+  // (measured: 39 s late on OnePlus 15 / Android 16 with a plain setExactAndAllowWhileIdle).
+  // Anything within this horizon is therefore delivered by an in-process countdown that runs in
+  // the foreground service while a partial wake lock keeps the CPU awake.
+  private static final long COUNTDOWN_HORIZON_MILLIS = 30 * 60 * 1000L;
+  // Far alarms get a pre-alarm broadcast this long before the real trigger; it only arms the
+  // countdown, so a slight delay of the pre-alarm itself is harmless. Must stay below the
+  // countdown horizon so the countdown is always armed when it fires.
+  private static final long PRE_ALARM_LEAD_MILLIS = 20 * 60 * 1000L;
+
+  // Countdowns armed in the (foreground) service, keyed by alarm request code.
+  private static final Map<Integer, Runnable> pendingCountdowns =
+      Collections.synchronizedMap(new HashMap<Integer, Runnable>());
+  private static final Map<Integer, PowerManager.WakeLock> countdownWakeLocks =
+      Collections.synchronizedMap(new HashMap<Integer, PowerManager.WakeLock>());
+  private static final Handler countdownHandler = new Handler(Looper.getMainLooper());
 
   // TODO(mattcarroll): make alarmQueue per-instance, not static.
   private static final List<Intent> alarmQueue = Collections.synchronizedList(new LinkedList<>());
@@ -188,6 +217,7 @@ public class AlarmService extends Service {
     alarm.putExtra("id", requestCode);
     alarm.putExtra("callbackHandle", callbackHandle);
     alarm.putExtra("params", params == null ? null : params.toString());
+    alarm.putExtra(EXTRA_TRIGGER_AT, startMillis);
     PendingIntent pendingIntent =
         PendingIntent.getBroadcast(
             context,
@@ -205,9 +235,17 @@ public class AlarmService extends Service {
     // Schedule the alarm.
     AlarmManager manager = (AlarmManager) context.getSystemService(Context.ALARM_SERVICE);
 
+    if (!repeating) {
+      // Regardless of how the system alarm behaves, arm a delivery that does not depend on the
+      // OEM honoring exact alarms: an in-process countdown when the trigger is near, or a
+      // pre-alarm broadcast that arms the countdown a little earlier otherwise.
+      armExactDelivery(context, requestCode, startMillis, callbackHandle, params);
+    }
+
     if (alarmClock) {
       if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && !manager.canScheduleExactAlarms()) {
         Log.e(TAG, "Can`t schedule exact alarm due to revoked SCHEDULE_EXACT_ALARM permission");
+        AlarmManagerCompat.setAndAllowWhileIdle(manager, clock, startMillis, pendingIntent);
       } else {
         PendingIntent showPendingIntent = createShowPendingIntent(context, requestCode, params);
         AlarmManagerCompat.setAlarmClock(
@@ -223,6 +261,9 @@ public class AlarmService extends Service {
       } else {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && !manager.canScheduleExactAlarms()) {
           Log.e(TAG, "Can`t schedule exact alarm due to revoked SCHEDULE_EXACT_ALARM permission");
+          // Do not drop the alarm: schedule an inexact one as a backstop. The in-process
+          // countdown armed above delivers on time; this only matters if the process dies.
+          AlarmManagerCompat.setAndAllowWhileIdle(manager, clock, startMillis, pendingIntent);
         } else {
           if (allowWhileIdle) {
             AlarmManagerCompat.setExactAndAllowWhileIdle(
@@ -288,21 +329,234 @@ public class AlarmService extends Service {
     // Clear the alarm if it was set to be rescheduled after reboots.
     clearPersistentAlarm(context, requestCode);
 
-    // Cancel the alarm with the system alarm service.
-    Intent alarm = new Intent(context, AlarmBroadcastReceiver.class);
+    // Cancel the alarm with the system alarm service (both the alarm / the pre-alarm).
+    int flags =
+        (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M ? PendingIntent.FLAG_IMMUTABLE : 0)
+            | PendingIntent.FLAG_NO_CREATE;
+    AlarmManager manager = (AlarmManager) context.getSystemService(Context.ALARM_SERVICE);
+    if (manager != null) {
+      PendingIntent existingIntent =
+          PendingIntent.getBroadcast(
+              context, requestCode, new Intent(context, AlarmBroadcastReceiver.class), flags);
+      if (existingIntent != null) {
+        manager.cancel(existingIntent);
+      } else {
+        Log.i(TAG, "cancel: broadcast receiver not found");
+      }
+
+      Intent preAlarm = new Intent(context, AlarmBroadcastReceiver.class);
+      preAlarm.setAction(ACTION_PRE_ALARM);
+      PendingIntent existingPreAlarm =
+          PendingIntent.getBroadcast(context, requestCode, preAlarm, flags);
+      if (existingPreAlarm != null) {
+        manager.cancel(existingPreAlarm);
+      }
+    }
+
+    cancelCountdown(context, requestCode);
+  }
+
+  /**
+   * Whether the OS lets this app schedule exact alarms.
+   *
+   * <p>This is the same check {@link AlarmManager#canScheduleExactAlarms()} uses, which is what
+   * actually decides whether the alarm APIs throw. The Dart side used to ask permission_handler
+   * instead, which reports "denied" on ColorOS even when this returns true.
+   */
+  public static boolean canScheduleExactAlarms(Context context) {
+    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) {
+      return true;
+    }
+    AlarmManager manager = (AlarmManager) context.getSystemService(Context.ALARM_SERVICE);
+    return manager != null && manager.canScheduleExactAlarms();
+  }
+
+  /**
+   * Arms a delivery path that is independent of the OEM honoring exact alarms.
+   *
+   * <p>Close triggers are handled by an in-process countdown inside the foreground service.
+   * Triggers further away get a pre-alarm broadcast that arms that countdown later, so no wake
+   * lock has to be held for hours.
+   */
+  private static void armExactDelivery(
+      Context context,
+      int requestCode,
+      long triggerAtMillis,
+      long callbackHandle,
+      JSONObject params) {
+    long delay = triggerAtMillis - System.currentTimeMillis();
+    if (delay <= COUNTDOWN_HORIZON_MILLIS) {
+      scheduleCountdownDelivery(context, requestCode, triggerAtMillis, callbackHandle, params);
+    } else {
+      schedulePreAlarm(context, requestCode, triggerAtMillis, callbackHandle, params);
+    }
+  }
+
+  /** Starts (or re-arms) the foreground service countdown for {@code requestCode}. */
+  private static void scheduleCountdownDelivery(
+      Context context,
+      int requestCode,
+      long triggerAtMillis,
+      long callbackHandle,
+      JSONObject params) {
+    Intent intent = new Intent(context, AlarmService.class);
+    intent.setAction(ACTION_COUNTDOWN);
+    intent.putExtra("id", requestCode);
+    intent.putExtra("callbackHandle", callbackHandle);
+    intent.putExtra("params", params == null ? null : params.toString());
+    intent.putExtra(EXTRA_TRIGGER_AT, triggerAtMillis);
+    try {
+      ContextCompat.startForegroundService(context, intent);
+    } catch (Exception e) {
+      // e.g. ForegroundServiceStartNotAllowedException when the process is in the background:
+      // the regular AlarmManager alarm stays as the fallback in that case.
+      Log.e(TAG, "Could not arm countdown delivery for " + requestCode, e);
+    }
+  }
+
+  /** Schedules a broadcast a little before a far-away alarm, which then arms the countdown. */
+  private static void schedulePreAlarm(
+      Context context,
+      int requestCode,
+      long triggerAtMillis,
+      long callbackHandle,
+      JSONObject params) {
+    AlarmManager manager = (AlarmManager) context.getSystemService(Context.ALARM_SERVICE);
+    if (manager == null) {
+      return;
+    }
+    Intent intent = new Intent(context, AlarmBroadcastReceiver.class);
+    intent.setAction(ACTION_PRE_ALARM);
+    intent.putExtra("id", requestCode);
+    intent.putExtra("callbackHandle", callbackHandle);
+    intent.putExtra("params", params == null ? null : params.toString());
+    intent.putExtra(EXTRA_TRIGGER_AT, triggerAtMillis);
+    PendingIntent pendingIntent =
+        PendingIntent.getBroadcast(
+            context,
+            requestCode,
+            intent,
+            (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M ? PendingIntent.FLAG_IMMUTABLE : 0)
+                | PendingIntent.FLAG_UPDATE_CURRENT);
+    long preAlarmAt =
+        Math.max(
+            triggerAtMillis - PRE_ALARM_LEAD_MILLIS, System.currentTimeMillis() + 1000L);
+    try {
+      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && !manager.canScheduleExactAlarms()) {
+        AlarmManagerCompat.setAndAllowWhileIdle(
+            manager, AlarmManager.RTC_WAKEUP, preAlarmAt, pendingIntent);
+      } else {
+        AlarmManagerCompat.setExactAndAllowWhileIdle(
+            manager, AlarmManager.RTC_WAKEUP, preAlarmAt, pendingIntent);
+      }
+    } catch (SecurityException e) {
+      Log.e(TAG, "Could not schedule pre-alarm for " + requestCode, e);
+    }
+  }
+
+  /** Invoked by {@link AlarmBroadcastReceiver} for {@link #ACTION_PRE_ALARM}. */
+  public static void handlePreAlarm(Context context, Intent intent) {
+    if (intent == null) {
+      return;
+    }
+    long triggerAt = intent.getLongExtra(EXTRA_TRIGGER_AT, 0L);
+    int requestCode = intent.getIntExtra("id", -1);
+    if (triggerAt <= 0 || requestCode < 0) {
+      return;
+    }
+    long remaining = triggerAt - System.currentTimeMillis();
+    Log.i(TAG, "Pre-alarm for " + requestCode + " fired, remaining=" + remaining + "ms");
+    if (remaining <= COUNTDOWN_HORIZON_MILLIS) {
+      scheduleCountdownDelivery(
+          context,
+          requestCode,
+          triggerAt,
+          intent.getLongExtra("callbackHandle", 0L),
+          parseParams(intent));
+    }
+  }
+
+  /** Cancels only the system alarm for {@code requestCode} (not the countdown / persistence). */
+  private static void cancelSystemAlarm(Context context, int requestCode) {
+    AlarmManager manager = (AlarmManager) context.getSystemService(Context.ALARM_SERVICE);
+    if (manager == null) {
+      return;
+    }
     PendingIntent existingIntent =
         PendingIntent.getBroadcast(
             context,
             requestCode,
-            alarm,
+            new Intent(context, AlarmBroadcastReceiver.class),
             (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M ? PendingIntent.FLAG_IMMUTABLE : 0)
                 | PendingIntent.FLAG_NO_CREATE);
-    if (existingIntent == null) {
-      Log.i(TAG, "cancel: broadcast receiver not found");
+    if (existingIntent != null) {
+      manager.cancel(existingIntent);
+    }
+  }
+
+  private static JSONObject parseParams(Intent intent) {
+    String paramsJson = intent.getStringExtra("params");
+    if (paramsJson == null) {
+      return null;
+    }
+    try {
+      return new JSONObject(paramsJson);
+    } catch (JSONException e) {
+      Log.e(TAG, "Could not parse params: " + paramsJson, e);
+      return null;
+    }
+  }
+
+  /** Stops a pending countdown (alarm dismissed/cancelled, or already delivered by the alarm). */
+  private static void cancelCountdown(Context context, int requestCode) {
+    Runnable pending = pendingCountdowns.remove(requestCode);
+    if (pending == null) {
       return;
     }
-    AlarmManager manager = (AlarmManager) context.getSystemService(Context.ALARM_SERVICE);
-    manager.cancel(existingIntent);
+    countdownHandler.removeCallbacks(pending);
+    releaseCountdownWakeLock(requestCode);
+    if (pendingCountdowns.isEmpty()) {
+      Intent stop = new Intent(context, AlarmService.class);
+      stop.setAction(ACTION_CANCEL_COUNTDOWN);
+      stop.putExtra("id", requestCode);
+      try {
+        context.startService(stop);
+      } catch (Exception e) {
+        Log.e(TAG, "Could not notify AlarmService about the cancelled countdown", e);
+      }
+    }
+  }
+
+  private static void acquireCountdownWakeLock(
+      Context context, int requestCode, long timeoutMillis) {
+    try {
+      PowerManager powerManager =
+          (PowerManager) context.getSystemService(Context.POWER_SERVICE);
+      if (powerManager == null) {
+        return;
+      }
+      PowerManager.WakeLock wakeLock =
+          powerManager.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "chrono:alarmCountdown");
+      wakeLock.setReferenceCounted(false);
+      wakeLock.acquire(timeoutMillis);
+      PowerManager.WakeLock previous = countdownWakeLocks.put(requestCode, wakeLock);
+      if (previous != null && previous.isHeld()) {
+        previous.release();
+      }
+    } catch (Exception e) {
+      Log.e(TAG, "Failed to acquire countdown wake lock", e);
+    }
+  }
+
+  private static void releaseCountdownWakeLock(int requestCode) {
+    PowerManager.WakeLock wakeLock = countdownWakeLocks.remove(requestCode);
+    if (wakeLock != null && wakeLock.isHeld()) {
+      try {
+        wakeLock.release();
+      } catch (Exception e) {
+        Log.e(TAG, "Failed to release countdown wake lock", e);
+      }
+    }
   }
 
   private static String getPersistentAlarmKey(int requestCode) {
@@ -444,24 +698,92 @@ public class AlarmService extends Service {
 
   @Override
   public int onStartCommand(Intent intent, int flags, int startId) {
+    String action = intent == null ? null : intent.getAction();
+
+    if (ACTION_CANCEL_COUNTDOWN.equals(action)) {
+      int code = intent.getIntExtra("id", -1);
+      Runnable pending = pendingCountdowns.remove(code);
+      if (pending != null) {
+        countdownHandler.removeCallbacks(pending);
+        releaseCountdownWakeLock(code);
+      }
+      if (pendingCountdowns.isEmpty()) {
+        foregroundHandler.removeCallbacks(releaseForegroundRunnable);
+        stopForegroundCompat();
+        stopSelf();
+      }
+      return START_NOT_STICKY;
+    }
+
     // Must call startForeground() promptly after startForegroundService(), otherwise the system
     // throws RemoteServiceException.
     try {
-      startForeground(DELIVERY_NOTIFICATION_ID, buildDeliveryNotification());
+      startForeground(
+          DELIVERY_NOTIFICATION_ID, buildDeliveryNotification(ACTION_COUNTDOWN.equals(action)));
     } catch (Exception e) {
       Log.e(TAG, "startForeground failed", e);
       stopSelf();
       return START_NOT_STICKY;
     }
 
-    // Keep the process in the foreground while the alarm/timer is ringing.
+    // Keep the process in the foreground while a countdown is pending and while the alarm/timer
+    // is ringing.
+    long holdMillis = FOREGROUND_HOLD_MILLIS;
+    if (ACTION_COUNTDOWN.equals(action)) {
+      long triggerAt = intent.getLongExtra(EXTRA_TRIGGER_AT, 0L);
+      holdMillis = Math.max(triggerAt - System.currentTimeMillis(), 0L) + FOREGROUND_HOLD_MILLIS;
+    }
     foregroundHandler.removeCallbacks(releaseForegroundRunnable);
-    foregroundHandler.postDelayed(releaseForegroundRunnable, FOREGROUND_HOLD_MILLIS);
+    foregroundHandler.postDelayed(releaseForegroundRunnable, holdMillis);
 
-    if (intent != null && ACTION_ALARM_FIRED.equals(intent.getAction())) {
+    if (ACTION_COUNTDOWN.equals(action)) {
+      armCountdown(intent);
+    } else if (ACTION_ALARM_FIRED.equals(action)) {
+      // The system alarm won the race against the countdown: drop the countdown if there is one.
+      int code = intent.getIntExtra("id", -1);
+      Runnable pending = pendingCountdowns.remove(code);
+      if (pending != null) {
+        countdownHandler.removeCallbacks(pending);
+        releaseCountdownWakeLock(code);
+      }
       deliverAlarm(intent);
     }
     return START_NOT_STICKY;
+  }
+
+  /** Holds a countdown and delivers the alarm when it expires (replaces a previous countdown). */
+  private void armCountdown(final Intent intent) {
+    final int requestCode = intent.getIntExtra("id", -1);
+    final long triggerAt = intent.getLongExtra(EXTRA_TRIGGER_AT, 0L);
+    Runnable previous = pendingCountdowns.remove(requestCode);
+    if (previous != null) {
+      countdownHandler.removeCallbacks(previous);
+    }
+
+    long delay = Math.max(triggerAt - System.currentTimeMillis(), 0L);
+    Runnable countdown =
+        new Runnable() {
+          @Override
+          public void run() {
+            if (pendingCountdowns.remove(requestCode) == null) {
+              return;
+            }
+            long lateBy = System.currentTimeMillis() - triggerAt;
+            Log.i(TAG, "Countdown fired for " + requestCode + " lateBy=" + lateBy + "ms");
+            // Drop the system alarm: it is the backup, and would otherwise ring a second time.
+            cancelSystemAlarm(getApplicationContext(), requestCode);
+            Intent delivery = new Intent(intent);
+            delivery.setAction(ACTION_ALARM_FIRED);
+            delivery.putExtra(EXTRA_RECEIVED_AT, System.currentTimeMillis());
+            delivery.putExtra("deliverySource", "countdown");
+            deliverAlarm(delivery);
+            releaseCountdownWakeLock(requestCode);
+          }
+        };
+    pendingCountdowns.put(requestCode, countdown);
+    countdownHandler.postDelayed(countdown, delay);
+    acquireCountdownWakeLock(getApplicationContext(), requestCode, delay + 60 * 1000L);
+    Log.i(TAG, "Countdown armed for " + requestCode + " in " + delay + "ms");
   }
 
   @Override
@@ -482,15 +804,39 @@ public class AlarmService extends Service {
    * the main thread, so blocking the main thread here would deadlock.
    */
   private void deliverAlarm(@NonNull final Intent intent) {
+    final Intent delivery = withDeliveryTiming(intent);
     new Thread(
             new Runnable() {
               @Override
               public void run() {
-                executeDartCallback(intent);
+                executeDartCallback(delivery);
               }
             },
             "AlarmServiceDelivery")
         .start();
+  }
+
+  /**
+   * Adds when the alarm actually reached the service to the Dart params, so the app log can show
+   * how late the OS alarm was versus how long the isolate took to start.
+   */
+  private static Intent withDeliveryTiming(Intent intent) {
+    JSONObject params = parseParams(intent);
+    if (params == null) {
+      return intent;
+    }
+    long receivedAt = intent.getLongExtra(EXTRA_RECEIVED_AT, System.currentTimeMillis());
+    String source = intent.getStringExtra("deliverySource");
+    try {
+      params.put("receivedAtMillis", receivedAt);
+      params.put("deliverySource", source == null ? "alarm" : source);
+    } catch (JSONException e) {
+      Log.e(TAG, "Could not add delivery timing to params", e);
+      return intent;
+    }
+    Intent out = new Intent(intent);
+    out.putExtra("params", params.toString());
+    return out;
   }
 
   private void executeDartCallback(@NonNull final Intent intent) {
@@ -547,11 +893,14 @@ public class AlarmService extends Service {
     }
   }
 
-  private Notification buildDeliveryNotification() {
+  private Notification buildDeliveryNotification(boolean countdown) {
     NotificationCompat.Builder builder =
         new NotificationCompat.Builder(this, DELIVERY_CHANNEL_ID)
             .setContentTitle("Chrono")
-            .setContentText("Alarm delivery in progress")
+            .setContentText(
+                countdown
+                    ? "Keeping the alarm/timer on schedule"
+                    : "Alarm delivery in progress")
             .setSmallIcon(getApplicationInfo().icon)
             .setPriority(NotificationCompat.PRIORITY_LOW)
             .setOngoing(true)

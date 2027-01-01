@@ -1,5 +1,6 @@
 import 'dart:io';
 
+import 'package:android_alarm_manager_plus/android_alarm_manager_plus.dart';
 import 'package:permission_handler/permission_handler.dart';
 
 Future<void> requestBatteryOptimizationPermission(
@@ -14,12 +15,18 @@ Future<void> requestBatteryOptimizationPermission(
 
 /// Whether the app may schedule exact alarms.
 ///
-/// From Android 14 on, `SCHEDULE_EXACT_ALARM` is no longer granted by default to newly
-/// installed apps. Without it the alarm manager plugin silently skips scheduling, so
-/// alarms and timers never fire at all. Always check this before scheduling.
+/// Asks the alarm plugin, which returns exactly what `AlarmManager.canScheduleExactAlarms()`
+/// returns — the check the alarm APIs themselves perform. `permission_handler` reports this as
+/// denied on ColorOS/OxygenOS (they hide the matching settings screen), which produced a false
+/// "missing Alarms & reminders permission" warning even though exact alarms were working fine.
 Future<bool> isExactAlarmPermissionGranted() async {
   if (!Platform.isAndroid) return true;
-  return Permission.scheduleExactAlarm.isGranted;
+  try {
+    return await AndroidAlarmManager.canScheduleExactAlarms();
+  } catch (_) {
+    // Platform channel unavailable (e.g. tests): fall back to permission_handler.
+    return Permission.scheduleExactAlarm.isGranted;
+  }
 }
 
 /// Opens the system "Alarms & reminders" screen when the permission is missing.
@@ -28,10 +35,9 @@ Future<void> requestExactAlarmPermission({Function? onAlreadyGranted}) async {
     onAlreadyGranted?.call();
     return;
   }
-  var status = await Permission.scheduleExactAlarm.status;
-  if (!status.isGranted) {
-    await Permission.scheduleExactAlarm.request();
-  } else {
+  if (await isExactAlarmPermissionGranted()) {
     onAlreadyGranted?.call();
+    return;
   }
+  await Permission.scheduleExactAlarm.request();
 }
