@@ -12,11 +12,13 @@ import 'package:flutter/widgets.dart';
 
 /// Initializes everything the background alarm isolate needs.
 ///
-/// Every step is logged and failures are caught: this runs inside the background isolate where
-/// an uncaught error would otherwise kill the isolate silently — the alarm would never ring and
-/// nothing would show up in the app log (seen on a release build: the log stopped right after
-/// the delivery line).
+/// Each step is wrapped: this runs inside a background isolate where an uncaught error would
+/// otherwise kill the isolate silently — the alarm would never ring and nothing would show up in
+/// the app log (seen on a minified release build: the log stopped right after the delivery line).
+/// Failures are logged with the step name and stack trace; success only logs one summary line,
+/// because this runs on every alarm delivery.
 Future<void> initializeIsolate() async {
+  final Stopwatch stopwatch = Stopwatch()..start();
   DartPluginRegistrant.ensureInitialized();
   WidgetsFlutterBinding.ensureInitialized();
 
@@ -28,12 +30,13 @@ Future<void> initializeIsolate() async {
   await _step('audio_session', initializeAudioSession);
   await _step('alarm_manager', AndroidAlarmManager.initialize);
   await _step('ringtone_player', RingtonePlayer.initialize);
+
+  logger.t('[init] isolate ready in ${stopwatch.elapsedMilliseconds}ms');
 }
 
 Future<void> _step(String name, Future<void> Function() action) async {
   try {
     await action();
-    logger.t('[init] $name ok');
   } catch (error, stackTrace) {
     logger.f('[init] $name failed: $error\n$stackTrace');
     rethrow;

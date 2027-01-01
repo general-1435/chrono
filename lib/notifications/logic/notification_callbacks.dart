@@ -11,8 +11,11 @@ import 'package:clock_app/timer/logic/update_timers.dart';
 @pragma("vm:entry-point")
 Future<void> onNotificationCreatedMethod(
     ReceivedNotification receivedNotification) async {
-  await initializeIsolate();
-
+  // NOTE: no initializeIsolate() here on purpose. This callback fires for EVERY notification
+  // created or updated, and the running-timer progress notification is updated once per second
+  // (timer_screen.dart), so initializing here spun up a full isolate init (storage, settings,
+  // notification channels, audio session, ringtone player) every single second while a timer
+  // runs — hundreds of log blocks and needless CPU/battery. The body below needs no state.
   switch (receivedNotification.channelKey) {
     case alarmNotificationChannelKey:
       Payload payload = receivedNotification.payload!;
