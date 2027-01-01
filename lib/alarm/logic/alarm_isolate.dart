@@ -48,6 +48,17 @@ void triggerScheduledNotification(int scheduleId, Json params) async {
   ScheduledNotificationType notificationType =
       ScheduledNotificationType.values.byName(params['type']);
 
+  // Delivery latency: how late (or early) the alarm/timer actually fired. Used to verify
+  // reliability on aggressive OEM skins (Developer Options -> Logs).
+  final int? scheduledMillis = int.tryParse('${params['scheduledMillis']}');
+  if (scheduledMillis != null) {
+    final DateTime firedAt = DateTime.now();
+    final int delayMillis = firedAt.millisecondsSinceEpoch - scheduledMillis;
+    logger.i(
+        '[delivery] ${notificationType.name} #$scheduleId delay=${delayMillis}ms '
+        '(scheduled ${DateTime.fromMillisecondsSinceEpoch(scheduledMillis)}, fired $firedAt)');
+  }
+
   // This code listens for a message from the main isolate to stop the notification
   ReceivePort receivePort = ReceivePort();
   IsolateNameServer.removePortNameMapping(stopAlarmPortName);

@@ -794,5 +794,10 @@
   "useBackgroundServiceSetting": "使用后台服务",
   "@useBackgroundServiceSetting": {},
   "useBackgroundServiceSettingDescription": "可能有助于保持应用在后台活动",
-  "@useBackgroundServiceSettingDescription": {}
+  "@useBackgroundServiceSettingDescription": {},
+  "exactAlarmPermissionSetting": "精确闹钟权限",
+  "exactAlarmPermissionSettingDescription": "Android 14 起必须开启，否则闹钟和计时器会被系统静默忽略、不按时响",
+  "exactAlarmPermissionAlreadyGranted": "已授予精确闹钟权限",
+  "colorOsBackgroundSetting": "ColorOS / OxygenOS 后台设置",
+  "colorOsBackgroundSettingDescription": "允许后台活动、开启自启动、关闭电池优化与睡眠待机优化，并在最近任务里锁定本应用"
 }

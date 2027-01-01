@@ -10,6 +10,7 @@ import 'package:clock_app/common/utils/list_storage.dart';
 import 'package:clock_app/common/utils/time_of_day.dart';
 import 'package:clock_app/developer/logic/logger.dart';
 import 'package:clock_app/settings/data/settings_schema.dart';
+import 'package:clock_app/system/logic/permissions.dart';
 
 Future<void> scheduleAlarm(
   int scheduleId,
@@ -75,6 +76,14 @@ Future<void> scheduleAlarm(
     // if (type == ScheduledNotificationType.alarm && !snooze) {
     // }
     //
+    // On Android 14+ the exact alarm permission is not granted by default. Without it the
+    // plugin drops the schedule without any callback, so the user would just get silence.
+    if (!await isExactAlarmPermissionGranted()) {
+      logger.e(
+          '无法调度精确闹钟：缺少「闹钟和提醒」权限。请到 设置 → 可靠性 → 精确闹钟权限 中授予，'
+          '否则闹钟和计时器不会响。');
+    }
+
     // Scheduling the actual alarm
     AndroidAlarmManager.oneShotAt(
       startDate,
@@ -89,6 +98,8 @@ Future<void> scheduleAlarm(
         'scheduleId': scheduleId.toString(),
         'timeOfDay': startDate.toTimeOfDay().encode(),
         'type': type.name,
+        // Used to log how late the delivery actually was (see triggerScheduledNotification).
+        'scheduledMillis': startDate.millisecondsSinceEpoch.toString(),
       },
     );
 

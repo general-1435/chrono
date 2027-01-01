@@ -792,5 +792,10 @@
   "useBackgroundServiceSetting": "使用背景服務",
   "@useBackgroundServiceSetting": {},
   "useBackgroundServiceSettingDescription": "可能有助於讓應用程式在背景中保持運作",
-  "@useBackgroundServiceSettingDescription": {}
+  "@useBackgroundServiceSettingDescription": {},
+  "exactAlarmPermissionSetting": "精確鬧鐘權限",
+  "exactAlarmPermissionSettingDescription": "Android 14 起必須開啟，否則鬧鐘和計時器會被系統靜默忽略、不按時響",
+  "exactAlarmPermissionAlreadyGranted": "已授予精確鬧鐘權限",
+  "colorOsBackgroundSetting": "ColorOS / OxygenOS 背景設定",
+  "colorOsBackgroundSettingDescription": "允許背景活動、開啟自啟動、關閉電池最佳化與睡眠待機最佳化，並在最近工作鎖定本應用"
 }

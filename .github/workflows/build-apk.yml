@@ -1,0 +1,45 @@
+name: Build APK (debug)
+
+on:
+  push:
+    branches:
+      - "**"
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: "temurin"
+          java-version: "17"
+
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: "3.22.2"
+          channel: "stable"
+          cache: true
+
+      - name: Turn off analytics
+        run: flutter config --no-analytics
+
+      - name: Pub Get Packages
+        run: flutter pub get
+
+      # Debug build on purpose: it is signed with the debug keystore, so it needs no
+      # key.properties / release keystore secrets.
+      - name: Build APK
+        run: flutter build apk --debug --flavor dev --split-per-abi
+
+      - name: Save APKs to Artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: chrono-debug-apk
+          path: build/app/outputs/flutter-apk/*.apk
+          retention-days: 14

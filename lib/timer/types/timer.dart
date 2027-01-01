@@ -106,9 +106,11 @@ class ClockTimer extends CustomizableListItem {
 
   Future<void> start() async {
     _startTime = DateTime.now();
+    // Keep millisecond precision: rounding to whole seconds here is what made timers fire early
+    // or get reset instead of ringing when rescheduled (see update()).
     await scheduleAlarm(
       _id,
-      DateTime.now().add(Duration(seconds: secondsRemainingOnPause)),
+      DateTime.now().add(Duration(milliseconds: _milliSecondsRemainingOnPause)),
       'Timer.start()',
       type: ScheduledNotificationType.timer,
       alarmClock: false,
@@ -126,9 +128,12 @@ class ClockTimer extends CustomizableListItem {
     _currentDuration = TimeDuration.from(newDuration);
     _milliSecondsRemainingOnPause = newDuration.inSeconds * 1000;
     if (isRunning) {
+      // Restart the running segment, otherwise the elapsed time of the previous segment is
+      // subtracted from the new duration and the timer rings early.
+      _startTime = DateTime.now();
       await scheduleAlarm(
         _id,
-        DateTime.now().add(Duration(seconds: remainingSeconds)),
+        DateTime.now().add(Duration(milliseconds: remainingMilliseconds)),
         'Timer.setTime()',
         type: ScheduledNotificationType.timer,
         alarmClock: false,
@@ -144,7 +149,7 @@ class ClockTimer extends CustomizableListItem {
     if (isRunning) {
       await scheduleAlarm(
         _id,
-        DateTime.now().add(Duration(seconds: remainingSeconds)),
+        DateTime.now().add(Duration(milliseconds: remainingMilliseconds)),
         'Timer.addTime()',
         type: ScheduledNotificationType.timer,
         alarmClock: false,
@@ -174,14 +179,14 @@ class ClockTimer extends CustomizableListItem {
   }
 
   Future<void> update(String description) async {
-    if (remainingSeconds <= 0) {
+    if (remainingMilliseconds <= 0) {
       await reset();
       return;
     }
     if (isRunning) {
       await scheduleAlarm(
         _id,
-        DateTime.now().add(Duration(seconds: remainingSeconds)),
+        DateTime.now().add(Duration(milliseconds: remainingMilliseconds)),
         description,
         type: ScheduledNotificationType.timer,
         alarmClock: false,
@@ -214,6 +219,9 @@ class ClockTimer extends CustomizableListItem {
       'id': _id,
       'durationRemainingOnPause':
           (_milliSecondsRemainingOnPause / 1000).round(),
+      // Milliseconds keep the remainder exact across restarts/reschedules; the seconds field
+      // above is kept for older versions reading the same file.
+      'durationRemainingOnPauseMillis': _milliSecondsRemainingOnPause,
       'startTime': _startTime.toIso8601String(),
       'state': _state.toString(),
       'settings': _settings.valueToJson(),
@@ -227,8 +235,15 @@ class ClockTimer extends CustomizableListItem {
     }
     _duration = TimeDuration.fromSeconds(json['duration'] ?? 0);
     _currentDuration = TimeDuration.fromSeconds(json['currentDuration'] ?? 0);
-    _milliSecondsRemainingOnPause =
-        json['durationRemainingOnPause'] * 1000 ?? 0;
+    final dynamic remainingMillis = json['durationRemainingOnPauseMillis'];
+    final dynamic remainingSeconds = json['durationRemainingOnPause'];
+    if (remainingMillis != null) {
+      _milliSecondsRemainingOnPause = (remainingMillis as num).toInt();
+    } else {
+      // Old save format: whole seconds only.
+      _milliSecondsRemainingOnPause =
+          ((remainingSeconds as num?) ?? 0).toInt() * 1000;
+    }
     _startTime = json['startTime'] != null
         ? DateTime.parse(json['startTime'])
         : DateTime.now();

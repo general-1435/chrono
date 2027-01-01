@@ -786,5 +786,10 @@
   "useBackgroundServiceSetting": "Utilizar el servicio en segundo plano",
   "@useBackgroundServiceSetting": {},
   "useBackgroundServiceSettingDescription": "Podría ayudar a mantener la aplicación activa en segundo plano",
-  "@useBackgroundServiceSettingDescription": {}
+  "@useBackgroundServiceSettingDescription": {},
+  "exactAlarmPermissionSetting": "Exact Alarm Permission",
+  "exactAlarmPermissionSettingDescription": "Required on Android 14 and newer, otherwise alarms and timers are silently not scheduled and never ring",
+  "exactAlarmPermissionAlreadyGranted": "Exact alarm permission is already granted",
+  "colorOsBackgroundSetting": "ColorOS / OxygenOS Background Settings",
+  "colorOsBackgroundSettingDescription": "Allow background activity, enable auto launch, turn off battery optimization and sleep standby optimization, and lock the app in recent tasks"
 }

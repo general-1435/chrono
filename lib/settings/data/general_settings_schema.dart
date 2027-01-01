@@ -299,6 +299,30 @@ SettingGroup generalSettingsSchema = SettingGroup(
               ValueCondition(["useBackgroundService"], (value) => value == true)
             ]),
         SettingAction(
+          "Exact Alarm Permission",
+          (context) =>
+              AppLocalizations.of(context)!.exactAlarmPermissionSetting,
+          (context) async {
+            requestExactAlarmPermission(
+                onAlreadyGranted: () => {
+                      showSnackBar(
+                          context,
+                          AppLocalizations.of(context)!
+                              .exactAlarmPermissionAlreadyGranted)
+                    });
+          },
+          getDescription: (context) =>
+              AppLocalizations.of(context)!.exactAlarmPermissionSettingDescription,
+        ),
+        SettingAction(
+          "ColorOS / OxygenOS Background Settings",
+          (context) =>
+              AppLocalizations.of(context)!.colorOsBackgroundSetting,
+          (context) => launchUrl(Uri.parse("https://dontkillmyapp.com/oneplus")),
+          getDescription: (context) =>
+              AppLocalizations.of(context)!.colorOsBackgroundSettingDescription,
+        ),
+        SettingAction(
           "Ignore Battery Optimizations",
           (context) =>
               AppLocalizations.of(context)!.ignoreBatteryOptimizationSetting,
